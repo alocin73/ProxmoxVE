@@ -36,12 +36,15 @@ if [[ "$(arch_resolve)" == "amd64" ]] && { lscpu | grep -q 'GenuineIntel' || { [
     echo ""
     echo " 1) CPU only (default)"
     echo " 2) **NEW** Intel OpenVINO (CPU, iGPU or Arc GPU)"
+    echo " 3) NVIDIA CUDA (NVIDIA GPU)"
     echo ""
 
     read -r -p "${TAB3}Select machine-learning type [1]: " ML_TYPE || true
   fi
   ML_TYPE="${ML_TYPE:-1}"
-  if [[ "$ML_TYPE" == "2" ]]; then
+  if [[ "$ML_TYPE" == "3" ]]; then
+    touch ~/.cuda
+  elif [[ "$ML_TYPE" == "2" ]]; then
     touch ~/.openvino
     $STD apt install -y --no-install-recommends patchelf
     if [[ -d /dev/dri ]]; then
@@ -353,7 +356,20 @@ chown immich:immich "$INSTALL_DIR"
 find "$INSTALL_DIR" -maxdepth 1 -mindepth 1 ! -name upload -exec chown -R immich:immich {} +
 chown immich:immich "$UPLOAD_DIR" 2>/dev/null || true
 export VIRTUAL_ENV="${ML_DIR}/ml-venv"
-if [[ -f ~/.openvino ]]; then
+# CUDA takes precedence over a stale OpenVINO marker. Create ~/.cuda to
+# keep this installation on the NVIDIA ONNX Runtime backend.
+if [[ -f ~/.cuda ]]; then
+  ML_EXTRA="cuda"
+elif [[ -f ~/.openvino ]]; then
+  ML_EXTRA="openvino"
+else
+  ML_EXTRA="cpu"
+fi
+ML_CUDA_LIBS=()
+if [[ "${ML_EXTRA}" == "cuda" ]]; then
+  ML_CUDA_LIBS=(--group cuda-libs)
+fi
+if [[ "${ML_EXTRA}" == "openvino" ]]; then
   ML_PYTHON="python3.13"
   msg_info "Pre-installing Python ${ML_PYTHON} for machine-learning"
   for attempt in $(seq 1 3); do
@@ -363,7 +379,7 @@ if [[ -f ~/.openvino ]]; then
   msg_ok "Pre-installed Python ${ML_PYTHON}"
   msg_info "Installing Intel OpenVINO machine-learning"
   for attempt in $(seq 1 3); do
-    $STD sudo --preserve-env=VIRTUAL_ENV,UV_HTTP_TIMEOUT,UV_CONCURRENT_DOWNLOADS,UV_CONCURRENT_BUILDS,UV_CONCURRENT_INSTALLS -Pnu immich uv sync --extra openvino --no-dev --upgrade-package watchfiles --active --link-mode copy -n -p "${ML_PYTHON}" --managed-python && break
+    $STD sudo --preserve-env=VIRTUAL_ENV,UV_HTTP_TIMEOUT,UV_CONCURRENT_DOWNLOADS,UV_CONCURRENT_BUILDS,UV_CONCURRENT_INSTALLS -Pnu immich uv sync --extra "${ML_EXTRA}" --no-dev --upgrade-package watchfiles --active --link-mode copy -n -p "${ML_PYTHON}" --managed-python && break
     [[ $attempt -eq 3 ]] && { msg_error "uv sync failed three times, the machine-learning environment was not built"; exit 1; }
     # Parallel fetches can trip DNS rate limits (AdGuard, Pi-hole); retry one at a time.
     export UV_CONCURRENT_DOWNLOADS=1 UV_CONCURRENT_BUILDS=1 UV_CONCURRENT_INSTALLS=1
@@ -381,7 +397,7 @@ else
   msg_ok "Pre-installed Python ${ML_PYTHON}"
   msg_info "Installing machine-learning"
   for attempt in $(seq 1 3); do
-    $STD sudo --preserve-env=VIRTUAL_ENV,UV_HTTP_TIMEOUT,UV_CONCURRENT_DOWNLOADS,UV_CONCURRENT_BUILDS,UV_CONCURRENT_INSTALLS -Pnu immich uv sync --extra cpu --no-dev --upgrade-package watchfiles --active --link-mode copy -n -p "${ML_PYTHON}" --managed-python && break
+    $STD sudo --preserve-env=VIRTUAL_ENV,UV_HTTP_TIMEOUT,UV_CONCURRENT_DOWNLOADS,UV_CONCURRENT_BUILDS,UV_CONCURRENT_INSTALLS -Pnu immich uv sync --extra "${ML_EXTRA}" "${ML_CUDA_LIBS[@]}" --no-dev --upgrade-package watchfiles --active --link-mode copy -n -p "${ML_PYTHON}" --managed-python && break
     [[ $attempt -eq 3 ]] && { msg_error "uv sync failed three times, the machine-learning environment was not built"; exit 1; }
     # Parallel fetches can trip DNS rate limits (AdGuard, Pi-hole); retry one at a time.
     export UV_CONCURRENT_DOWNLOADS=1 UV_CONCURRENT_BUILDS=1 UV_CONCURRENT_INSTALLS=1
@@ -391,7 +407,7 @@ else
 fi
 cd "$SRC_DIR"
 cp -a machine-learning/{ann,immich_ml} "$ML_DIR"
-[[ -f ~/.openvino ]] && sed -i "/intra_op/s/int = 0/int = os.cpu_count() or 0/" "$ML_DIR"/immich_ml/config.py
+[[ "${ML_EXTRA}" == "openvino" ]] && sed -i "/intra_op/s/int = 0/int = os.cpu_count() or 0/" "$ML_DIR"/immich_ml/config.py
 ln -sf "$APP_DIR"/resources "$INSTALL_DIR"
 
 cd "$APP_DIR"
